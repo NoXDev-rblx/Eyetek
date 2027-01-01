@@ -1,0 +1,132 @@
+{
+	"primary_ray": {
+		/*
+		"rgen": "ray_primary",
+		"miss": [
+			"ray_primary"
+		],
+		"hit": [
+			{"closest": "ray_primary"},
+			{"closest": "ray_primary", "any": "ray_common_alphatest"}
+		]
+		*/
+		"comp": "ray_primary"
+	},
+//	"light_direct": {
+//		"template": true,
+//		"miss": [
+//			"ray_shadow"
+//		],
+//		"hit": [
+//			{"closest": "ray_shadow", "any": "ray_common_alphatest"}
+//		]
+//	},
+//	"light_direct_poly": {
+//		"inherit": "light_direct",
+//		"rgen": "ray_light_poly_direct"
+//	},
+//	"light_direct_point": {
+//		"inherit": "light_direct",
+//		"rgen": "ray_light_direct_point"
+//	},
+	"light_direct_poly": {
+		"comp": "ray_light_direct_poly"
+	},
+	"light_direct_point": {
+		"comp": "ray_light_direct_point"
+	},
+	"bounce": {
+		"comp": "bounce"
+	},
+	"indiff_at1": {
+		"comp": "indirect_diffuse_atrous1"
+	},
+	"indiff_sh_init": {
+		"comp": "diffuse_gi_sh_denoise_init"
+	},
+	"indiff_sh_pass1": {
+		"comp": "diffuse_gi_sh_denoise_pass_1"
+	},
+	"indiff_sh_pass2": {
+		"comp": "diffuse_gi_sh_denoise_pass_2"
+	},
+	"indiff_sh_pass3": {
+		"comp": "diffuse_gi_sh_denoise_pass_3"
+	},
+	"indiff_sh_save": {
+		"comp": "diffuse_gi_sh_denoise_save"
+	},
+	"spatial_reconstruction_pass1": {
+		"comp": "spatial_reconstruction_pass1"
+	},
+	"spatial_reconstruction_pass2": {
+		"comp": "spatial_reconstruction_pass2"
+	},
+	"glass_reflection": {
+		"comp": "glass_reflection"
+	},
+	"glass_atrous1": {
+		"comp": "glass_atrous1"
+	},
+	"glass_atrous2": {
+		"comp": "glass_atrous2"
+	},
+	"glass_atrous3": {
+		"comp": "glass_atrous3"
+	},
+	"dn_temporal": {
+		"comp": "dn_temporal"
+	},
+	"dn_atrous1": {
+		"comp": "dn_atrous1"
+	},
+	"dn_atrous2": {
+		"comp": "dn_atrous2"
+	},
+	"dn_atrous3": {
+		"comp": "dn_atrous3"
+	},
+	"dn_atrous4": {
+		"comp": "dn_atrous4"
+	},
+	"volumetric": {
+		"comp": "volumetric"
+	},
+	"volumetric_blur_h": {
+		"comp": "volumetric_blur_h"
+	},
+	"volumetric_blur_v": {
+		"comp": "volumetric_blur_v"
+	},
+	"volumetric_temporal": {
+		"comp": "volumetric_temporal"
+	},
+	"denoiser": {
+		"comp": "denoiser"
+	},
+	"upscale_prepare": {
+		"comp": "upscale_prepare"
+	},
+	"post_exposure": {
+		"comp": "post_exposure"
+	},
+	"post_bloom_down": {
+		"comp": "post_bloom_down"
+	},
+	"post_bloom_h": {
+		"comp": "post_bloom_h"
+	},
+	"post_bloom_v": {
+		"comp": "post_bloom_v"
+	},
+	"post_tonemap": {
+		"comp": "post_tonemap"
+	},
+	"post_fxaa": {
+		"comp": "post_fxaa"
+	},
+	"post_final": {
+		"comp": "post_final"
+	},
+	//"RESOURCES": { "position_t_prev": { "previous_frame": "position_t" }, },
+}

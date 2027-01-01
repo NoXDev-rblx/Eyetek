@@ -1,0 +1,103 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "dn_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D volumetric_v;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 3, rgba16f) uniform image2D out_volumetric; // w = accumulated frames
+layout(set = 0, binding = 4, rgba16f) uniform image2D prev_volumetric;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D dn_history_diffuse;
+layout(set = 0, binding = 6, rgba16f) uniform image2D out_volumetric_ambient; // only pixel (0, 0) is used
+layout(set = 0, binding = 7, rgba16f) uniform image2D prev_volumetric_ambient;
+
+#include "volumetric_common.glsl"
+
+const float kMaxHistory = 24.;
+
+// Average light on the surfaces around is what fog looks like where no beam goes through it
+void updateAmbient() {
+	const ivec2 kGrid = ivec2(32, 18);
+	vec4 sum = vec4(0.);
+	for (int y = 0; y < kGrid.y; ++y)
+	for (int x = 0; x < kGrid.x; ++x) {
+		const vec4 c = imageLoad(dn_history_diffuse, ivec2((vec2(x, y) + .5) / vec2(kGrid) * vec2(ubo.ubo.res)));
+		if (c.w > 0. && !any(isnan(c)) && !any(isinf(c)))
+			sum += vec4(c.rgb / (1. + dnLuma(c.rgb)), 1.); // Lamps shouldn't matter too much
+	}
+	vec3 ambient = sum.rgb / max(sum.w, 1.);
+	ambient /= max(.05, 1. - dnLuma(ambient));
+
+	const vec4 prev = imageLoad(prev_volumetric_ambient, ivec2(0));
+	if (prev.w > 0. && !any(isnan(prev)))
+		ambient = mix(prev.rgb, ambient, 1. - exp(-ubo.ubo.frame_time * 3.));
+	imageStore(out_volumetric_ambient, ivec2(0), vec4(ambient, 1.));
+}
+
+void main() {
+	const ivec2 res = ubo.ubo.res / VOLUMETRIC_SCALE;
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	if (pix == ivec2(0))
+		updateAmbient();
+	if (any(greaterThanEqual(pix, res)))
+		return;
+
+	if (ubo.ubo.volumetric <= 0.) {
+		imageStore(out_volumetric, pix, vec4(0.));
+		return;
+	}
+
+	vec3 color = imageLoad(volumetric_v, pix).rgb;
+
+	vec3 mean = vec3(0.), squares = vec3(0.);
+	for (int y = -1; y <= 1; ++y)
+		for (int x = -1; x <= 1; ++x) {
+			const vec3 c = imageLoad(volumetric_v, clamp(pix + ivec2(x, y) * 3, ivec2(0), res - 1)).rgb;
+			mean += c / 9.;
+			squares += c * c / 9.;
+		}
+	const vec3 sigma = sqrt(max(vec3(0.), squares - mean * mean));
+
+	// Beams are somewhere on the way to the surface
+	const vec2 uv = (vec2(pix * VOLUMETRIC_SCALE) + .5 - ubo.ubo.jitter) / vec2(ubo.ubo.res) * 2. - 1.;
+	const vec4 target = ubo.ubo.inv_proj * vec4(uv, 1., 1.);
+	const vec3 direction = normalize((ubo.ubo.inv_view * vec4(target.xyz / target.w, 0.)).xyz);
+	const float t = volumetricDistance(imageLoad(position_t, pix * VOLUMETRIC_SCALE).w) * .5;
+	const vec4 clip = ubo.ubo.prev_view_proj * vec4(ubo.ubo.inv_view[3].xyz + direction * t, 1.);
+
+	float frames = 1.;
+	if (clip.w > 0.) {
+		const vec2 pos = ((clip.xy / clip.w * .5 + .5) * vec2(ubo.ubo.res) - .5 + ubo.ubo.jitter) / float(VOLUMETRIC_SCALE);
+		const ivec2 base = ivec2(floor(pos));
+		const vec2 f = pos - vec2(base);
+		vec4 history = vec4(0.);
+		float total = 0.;
+		for (int i = 0; i < 4; ++i) {
+			const ivec2 o = ivec2(i & 1, i >> 1), p = base + o;
+			if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, res)))
+				continue;
+			const vec4 c = imageLoad(prev_volumetric, p);
+			if (c.w <= 0. || any(isnan(c)))
+				continue;
+			const vec2 w2 = mix(1. - f, f, vec2(o));
+			history += c * (w2.x * w2.y + 1e-4);
+			total += w2.x * w2.y + 1e-4;
+		}
+		if (total > .01) {
+			history /= total;
+			const vec3 range = sigma * 1.5 + mean * .15;
+			const vec3 clamped = clamp(history.rgb, mean - range, mean + range);
+			// Light was switched, or something moved in front
+			const float changed = clamp(abs(dnLuma(history.rgb) - dnLuma(clamped)) / (dnLuma(mean) + 1e-4) * 2., 0., 1.);
+			frames = mix(min(history.w + 1., kMaxHistory), 4., changed * step(4., history.w));
+			color = mix(clamped, color, 1. / frames);
+		}
+	}
+
+	imageStore(out_volumetric, pix, vec4(color, frames));
+}

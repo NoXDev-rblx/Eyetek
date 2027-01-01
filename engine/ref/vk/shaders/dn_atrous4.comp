@@ -1,0 +1,10 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define STEP 8
+#define IN_DIFFUSE dn_diffuse3
+#define IN_SPECULAR dn_specular3
+#define OUT_DIFFUSE out_dn_diffuse4
+#define OUT_SPECULAR out_dn_specular4
+
+#include "dn_atrous.glsl"

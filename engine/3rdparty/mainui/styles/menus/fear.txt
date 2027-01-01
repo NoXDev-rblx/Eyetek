@@ -1,0 +1,98 @@
+title "Cry of Fear style"
+description "Dark flooded station, film grain, thin lowercase text, red highlights"
+
+palette
+{
+	blood "168 18 14"
+	bone  "196 190 178"
+}
+
+background
+{
+	map "subtransit"
+	{
+		point { pos "-448 600 -212" angles "0 263 0" fov 84 time 26 }
+		point { pos "-505 582 -196" angles "4 277 0" fov 78 time 26 }
+		path back_and_forth
+		sway 1.1
+		sway_speed 0.8
+		parallax 1.6
+	}
+	fade 5
+	tint "4 8 12 96"
+	vignette "0 0 0 250"
+	gradient right { color "0 0 0 190" size 45% }
+	grain 16
+	letterbox 44
+	ingame_tint "0 0 0 170"
+}
+
+font "title" { face "Georgia" size 74 weight 400 spacing 3 }
+font "item"  { face "Georgia" size 31 weight 400 spacing 1.5 glow 7 }
+font "small" { face "Georgia" size 18 weight 400 italic 1 }
+
+buttons
+{
+	font "item"
+	align right
+	case lower
+	color "bone 170"
+	focus_color "236 226 212"
+	glow_color "blood"
+	disabled_color "bone 50"
+	focus_move -16
+	focus_time 0.35
+	height 44
+	bar_side right
+	bar_size 3
+	bar_color "blood"
+	padding 18
+}
+
+text "title" { text "%game%" font "title" anchor "right top" x 92 y 96 case lower color "bone 220" delay 1.5 fade 4 pulse 7 }
+status "hint" { font "small" anchor "left bottom" x 60 y 62 color "bone 150" }
+
+list "main"
+{
+	anchor "right center"
+	x 74
+	y 40
+
+	button "Continue"      { action resume       status "Go back" }
+	button "New game"      { action newgame      status "It starts again" }
+	button "Load game"     { action load         status "Return to where you left" }
+	button "Save game"     { action save         status "Remember this place" }
+	button "Extras"        { page "extras"       status "Other things to do" }
+	button "Options"       { action options      status "Controls, sound and picture" }
+	button "Leave"         { action quit         status "Leave for now" }
+}
+
+// A page inside the same menu
+list "extras"
+{
+	on_page "extras"
+	anchor "right center"
+	x 74
+	y 40
+
+	button "Training"      { action training    status "Learn to move" }
+	button "Multiplayer"   { action multiplayer status "You are not alone" }
+	button "Other games"   { action customgame  status "Play another mod" }
+	button "Back"          { action back }
+}
+
+submenus
+{
+	font "item"
+	text_buttons 1
+	banners 0
+	dim "0 0 0 150"
+	color "bone"
+	focus_color "236 60 48"
+	help_color "150 144 134"
+	window_color "20 18 18"
+	field_text_color "bone"
+	field_color "0 0 0 160"
+	field_border_color "92 34 30"
+	table_color "0 0 0 160"
+}

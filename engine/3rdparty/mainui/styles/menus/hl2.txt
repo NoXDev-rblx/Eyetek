@@ -1,0 +1,69 @@
+title "Half-Life 2 style"
+description "Big spaced title, plain white list on the left, live desert scene"
+
+// A quiet view of the desert. The camera drifts between two points and follows the mouse a little
+background
+{
+	map "c2a5w"
+	{
+		point { pos "-300 -500 1128" angles "2 152 0"   fov 74 time 30 }
+		point { pos "-350 -470 1150" angles "4 143 0"   fov 70 time 30 }
+		path back_and_forth
+		sway 0.25
+		parallax 1.2
+	}
+	fade 2.5
+	gradient left { color "0 0 0 150" size 45% }
+	ingame_tint "0 0 0 120"
+}
+
+font "title"  { face "Verdana" size 58 weight 400 spacing 5 }
+font "item"   { face "Verdana" size 25 weight 700 }
+font "small"  { face "Verdana" size 17 weight 400 }
+
+buttons
+{
+	font "item"
+	color "255 255 255 215"
+	focus_color "255 178 40"
+	disabled_color "255 255 255 70"
+	shadow 1
+	height 34
+	focus_time 0.12
+}
+
+text "title" { text "%game%" font "title" anchor "left top" x 74 y 330 case upper shadow 1 color "255 255 255 235" fade 2 }
+
+list "main"
+{
+	anchor "left bottom"
+	x 76
+	y 60
+	spacing 2
+
+	button "RESUME GAME"     { action resume }
+	button "NEW GAME"        { action newgame }
+	button "LOAD GAME"       { action load }
+	button "SAVE GAME"       { action save }
+	button "HAZARD COURSE"   { action training  when menu }
+	button "MULTIPLAYER"     { action multiplayer }
+	button "OPTIONS"         { action options }
+	button "DISCONNECT"      { action disconnect when "game multiplayer" }
+	button "QUIT"            { action quit }
+}
+
+submenus
+{
+	font "item"
+	text_buttons 1
+	banners 0
+	dim "0 0 0 130"
+	color "235 235 235"
+	focus_color "255 178 40"
+	help_color "175 175 175"
+	window_color "48 48 48"
+	field_text_color "240 240 240"
+	field_color "0 0 0 130"
+	field_border_color "120 120 120"
+	table_color "0 0 0 130"
+}

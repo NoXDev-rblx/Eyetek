@@ -1,0 +1,203 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_ray_query: require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
+layout(set = 0, binding = 2) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 6) uniform sampler2D textures[MAX_TEXTURES];
+layout(set = 0, binding = 7) readonly buffer SBOLights { LightsMetadata m; } lights;
+layout(set = 0, binding = 8, align = 1) readonly buffer UBOLightClusters {
+	LightCluster clusters_[MAX_LIGHT_CLUSTERS];
+} light_grid;
+layout(set = 0, binding = 10, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_volumetric_raw;
+layout(set = 0, binding = 30, std430) readonly buffer ModelHeaders { ModelHeader a[]; } model_headers;
+layout(set = 0, binding = 31, std430) readonly buffer Kusochki { Kusok a[]; } kusochki;
+layout(set = 0, binding = 32, std430) readonly buffer Indices { uint16_t a[]; } indices;
+layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } vertices;
+
+#define RAY_QUERY
+const float shadow_offset_fudge = .1;
+#include "utils.glsl"
+#include "noise.glsl"
+#include "brdf.glsl"
+#include "light_common.glsl"
+#include "volumetric_common.glsl"
+
+// Eyetek: light scattered by the air, in half resolution. A few points along the way from the camera,
+// each is lit by one light that's picked with probability proportional to how bright it is there.
+
+const int kSamples = 2;
+const float kDustRange = 500.; // Keeps large sunny places from turning into fog
+const float kWarp = 1.5; // More samples close to the camera
+
+float luma(vec3 c) { return dot(c, vec3(.2126, .7152, .0722)); }
+
+// Dust scatters forward: beams are brighter when looking towards the light
+float phase(float cos_angle) {
+	const float g = .35;
+	const float d = 1. + g * g - 2. * g * cos_angle;
+	return (1. - g * g) / (4. * kPi * d * sqrt(d));
+}
+
+vec3 sampleLight(vec3 P, vec3 view) {
+	const ivec3 cell = ivec3(floor(P / LIGHT_GRID_CELL_SIZE)) - lights.m.grid_min_cell;
+	if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, lights.m.grid_size)))
+		return vec3(0.);
+	const uint cluster = uint(dot(cell, ivec3(1, lights.m.grid_size.x, lights.m.grid_size.x * lights.m.grid_size.y)));
+	if (cluster >= MAX_LIGHT_CLUSTERS)
+		return vec3(0.);
+
+	float total = 0.;
+	vec3 picked = vec3(0.), picked_dir = vec3(0.);
+	float picked_dist = 0.; // < 0 for sunlight
+
+	const uint num_points = uint(light_grid.clusters_[cluster].num_point_lights);
+	for (uint j = 0; j < num_points; ++j) {
+		const uint i = uint(light_grid.clusters_[cluster].point_lights[j]);
+		if (i >= lights.m.num_point_lights)
+			continue;
+
+		const vec4 dir_stopdot2 = lights.m.point_lights[i].dir_stopdot2;
+		const vec4 color_stopdot = lights.m.point_lights[i].color_stopdot;
+		vec3 dir;
+		float dist, scale;
+		if (lights.m.point_lights[i].environment != 0) {
+			dir = dir_stopdot2.xyz;
+			dist = -1.;
+			scale = 2. * kPi * max(0., 1. - dir_stopdot2.a);
+		} else {
+			const vec4 origin_r2 = lights.m.point_lights[i].origin_r2;
+			dir = origin_r2.xyz - P;
+			const float d2 = dot(dir, dir);
+			if (d2 <= origin_r2.w)
+				continue;
+			dist = sqrt(d2);
+			dir /= dist;
+			const float spot = dot(dir, dir_stopdot2.xyz);
+			if (spot < dir_stopdot2.a)
+				continue;
+			scale = 2. * kPi * max(0., 1. - sqrt(max(0., 1. - origin_r2.w / d2)));
+			// Too small for precision of the above
+			if (origin_r2.w < d2 * 1e-3)
+				scale = kPi * origin_r2.w / d2;
+			// Many lights have no visible lamp, a bright ball hanging in the air would look odd
+			scale *= d2 / (d2 + 48. * 48.);
+			if (spot < color_stopdot.a)
+				scale *= (spot - dir_stopdot2.a) / (color_stopdot.a - dir_stopdot2.a);
+		}
+
+		const vec3 light = color_stopdot.rgb * scale * phase(dot(view, dir));
+		const float importance = luma(light);
+		if (!(importance > 0.))
+			continue;
+		total += importance;
+		if (rand01() * total < importance) {
+			picked = light / importance;
+			picked_dir = dir;
+			picked_dist = dist;
+		}
+	}
+
+	const uint num_polygons = uint(light_grid.clusters_[cluster].num_polygons);
+	for (uint j = 0; j < num_polygons; ++j) {
+		const uint i = uint(light_grid.clusters_[cluster].polygons[j]);
+		if (i >= lights.m.num_polygons)
+			continue;
+		const vec4 plane = lights.m.polygons[i].plane;
+		if (dot(plane, vec4(P, 1.)) <= 0.)
+			continue;
+
+		// Random point: triangle of the fan by its area, then a point in it
+		const uint offset = lights.m.polygons[i].vertices_count_offset & 0xffffu;
+		const uint count = lights.m.polygons[i].vertices_count_offset >> 16;
+		const vec3 v0 = lights.m.polygon_vertices[offset].xyz;
+		vec3 a = vec3(0.), b = vec3(0.);
+		float area = 0.;
+		vec3 e1 = lights.m.polygon_vertices[offset + 1].xyz - v0;
+		for (uint k = 2; k < count; ++k) {
+			const vec3 e2 = lights.m.polygon_vertices[offset + k].xyz - v0;
+			const float tri = .5 * length(cross(e1, e2));
+			area += tri;
+			if (rand01() * area < tri) {
+				a = e1;
+				b = e2;
+			}
+			e1 = e2;
+		}
+		vec2 r = vec2(rand01(), rand01());
+		if (r.x + r.y > 1.)
+			r = 1. - r;
+
+		vec3 dir = v0 + a * r.x + b * r.y - P;
+		const float d2 = dot(dir, dir);
+		const float dist = sqrt(d2);
+		dir /= max(dist, 1e-3);
+		// Never more than half of what's around
+		const float scale = min(2. * kPi, area * max(0., -dot(dir, plane.xyz)) / max(d2, 1.));
+		const vec3 light = lights.m.polygons[i].emissive * scale * phase(dot(view, dir));
+		const float importance = luma(light);
+		if (!(importance > 0.))
+			continue;
+		total += importance;
+		if (rand01() * total < importance) {
+			picked = light / importance;
+			picked_dir = dir;
+			picked_dist = dist;
+		}
+	}
+
+	if (total <= 0.)
+		return vec3(0.);
+	if (picked_dist < 0. ? shadowedSky(P, picked_dir) : shadowed(P, picked_dir, picked_dist))
+		return vec3(0.);
+	return picked * total;
+}
+
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	const ivec2 res = ubo.ubo.res;
+	if (any(greaterThanEqual(pix, res / VOLUMETRIC_SCALE)))
+		return;
+
+	const float dust = ubo.ubo.dust;
+	if ((dust <= 0. && ubo.ubo.fog_mode == FOG_MODE_NONE) || ubo.ubo.volumetric <= 0. || (ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0) {
+		imageStore(out_volumetric_raw, pix, vec4(0.));
+		return;
+	}
+
+	rand01_state = ubo.ubo.random_seed + pix.x * 2749 + pix.y * 52361;
+
+	const ivec2 full = pix * VOLUMETRIC_SCALE;
+	const vec2 uv = (vec2(full) + .5 - ubo.ubo.jitter) / vec2(res) * 2. - 1.;
+	const vec4 target = ubo.ubo.inv_proj * vec4(uv, 1., 1.);
+	const vec3 direction = normalize((ubo.ubo.inv_view * vec4(target.xyz / target.w, 0.)).xyz);
+	const vec3 camera = ubo.ubo.inv_view[3].xyz;
+	const float far = volumetricDistance(imageLoad(position_t, full).w);
+
+	// Neighbors and following frames take different points, blurs average them. See "interleaved gradient noise", J. Jimenez
+	const float offset = fract(52.9829189 * fract(dot(vec2(pix), vec2(.06711056, .00583715))) + float(ubo.ubo.frame_counter % 1024) * .61803399);
+
+	vec3 sum = vec3(0.);
+	for (int i = 0; i < kSamples; ++i) {
+		const float u = (float(i) + offset) / float(kSamples);
+		const float t = far * pow(u, kWarp);
+		const float dt = far * kWarp * pow(u, kWarp - 1.) / float(kSamples);
+		const vec3 scattering = vec3(dust * exp(-t * (1. / kDustRange)) * fogTransmittance(t)) + ubo.ubo.fog_color_density.rgb * fogScattering(t);
+		if (luma(scattering) * dt < 1e-5)
+			continue;
+		sum += sampleLight(camera + direction * t, direction) * scattering * dt;
+	}
+
+	sum *= ubo.ubo.volumetric;
+	if (any(isnan(sum)) || any(isinf(sum)))
+		sum = vec3(0.);
+	imageStore(out_volumetric_raw, pix, vec4(sum, 0.));
+}

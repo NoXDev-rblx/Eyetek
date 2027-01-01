@@ -1,0 +1,21 @@
+// Look of the picture, only for the Vulkan renderer. Eyetek Devkit edits this file.
+// What is not written here comes from the settings of the player.
+//
+//   auto_exposure 1            eyes get used to light and darkness, 0 is off
+//   exposure 1                 brightness
+//   exposure_min 0.5           how much bright places can be darkened
+//   exposure_max 8             how much dark places can be brightened
+//   bloom 0.06                 glow around bright things, 0 to 1
+//   vignette 0.25              dark corners, 0 to 1
+//   grain 0                    film grain, 0 to 1
+//   shadows 0.4                brightens dark areas, 0 to 1
+//   beams 1                    brightness of light beams
+//   dust 3                     how dusty the air is, multiplied by dust from fog.lst
+//   contrast 1                 0 to 3
+//   saturation 1               strength of colors, 0 is black and white
+//   temperature 0              -1 is cold blue, 1 is warm orange
+//   tint 255 255 255           color over everything
+//   shadow_tint 0 0 0          color added to dark areas
+//   lens 0                     color fringes at the edges of the screen, 0 to 1
+//
+// Lines after "map name" are only for that map, until the next "map". "map default" is all maps again.

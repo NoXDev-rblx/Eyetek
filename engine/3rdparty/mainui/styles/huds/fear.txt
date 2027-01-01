@@ -1,0 +1,94 @@
+// In the style of Cry of Fear: nothing on the screen until you need it.
+title "Cry of Fear style"
+description "Shows things only when they change"
+
+palette
+{
+	bone  "205 200 188 220"
+	dim   "205 200 188 130"
+	blood "170 20 14 255"
+}
+
+font "number" { face "Georgia" size 40 weight 500 }
+font "small"  { face "Georgia" size 23 weight 500 spacing 1 }
+
+// The edges get darker and red when you are badly hurt
+vignette { color "30 0 0 150" when "health<=50 !dead" fade 1.5 state "health<=25" { color "70 0 0 190" pulse 1.1 } }
+vignette { color "120 0 0 130" when "hurt" fade 0.25 }
+
+group "body"
+{
+	anchor "left bottom"
+	x 74
+	y 58
+	width 230
+	height 46
+	watch "health armor"
+	hide_after 5
+	stay_when "health<=25"
+	fade 0.8
+
+	text { text "%health%" font "number" color "bone" anchor "left bottom" y 8 case lower flash_color "blood" flash_time 1.5 state "health<=25" { color "225 60 48" pulse 1.1 } }
+	bar  { value health anchor "left bottom" width 230 height 2 color "bone" back_color "205 200 188 35" trail_color "blood" state "health<=25" { color "225 60 48" } }
+	text { text "%armor%" font "small" color "dim" anchor "right bottom" y 8 when "armor" }
+}
+
+group "ammo"
+{
+	anchor "right bottom"
+	x 74
+	y 58
+	width 260
+	height 46
+	watch "clip ammo ammo2 slot weapon"
+	hide_after 3
+	stay_when "uses_clip clip=0"
+	fade 0.6
+	when "uses_ammo"
+
+	text { text "%clip%" font "number" color "bone" anchor "right bottom" x 62 y 8 state "clip=0" { color "blood" } }
+	text { text "%ammo%" font "small" color "dim" anchor "right bottom" y 10 when "uses_clip" }
+	text { text "%ammo%" font "number" color "bone" anchor "right bottom" y 8 when "!uses_clip" }
+	text { text "+ %ammo2%" font "small" color "dim" anchor "left bottom" y 10 when "ammo2" }
+}
+
+bar "flashlight"
+{
+	value flashlight
+	when "flashlight_on"
+	fade 0.6
+	anchor "bottom"
+	y 58
+	width 150
+	height 2
+	color "bone"
+	back_color "205 200 188 35"
+	state "flashlight<=20" { color "blood" pulse 0.7 }
+}
+
+weapons
+{
+	layout list
+	direction down
+	anchor "right center"
+	x 74
+	weapon_width 190
+	weapon_height 30
+	spacing 2
+	icons 0
+	names 1
+	case lower
+	name_font "small"
+	color "dim"
+	active_color "255 250 240"
+	empty_color "150 20 14 180"
+	box_color none
+	active_box_color "110 8 6 120"
+	fade 0.25
+}
+
+pickups { anchor "bottom" y 120 max 4 direction up names 1 height 24 font "small" color "bone" empty_color "blood" case lower }
+pain    { arrows 0 edge_color "140 0 0 210" edge_size 26% }
+damage  { anchor "left bottom" x 74 y 130 direction across size 36 color "bone" }
+crosshair { style dot size 4 color "205 200 188 120" when "!selecting" }
+classic { color "205 200 188" low_color "170 20 14" }

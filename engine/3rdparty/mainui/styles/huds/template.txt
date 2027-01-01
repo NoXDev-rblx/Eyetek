@@ -1,0 +1,82 @@
+// A simple HUD to copy. GUIDE.md in this folder explains everything.
+// Copy it to huds/myhud.txt, then type in the console:  hud_choose myhud
+// and  hud_style_live 1  to see every change when you save the file.
+title "Template"
+description "A simple start for your own HUD"
+
+palette
+{
+	main "255 255 255 230"
+	soft "255 255 255 140"
+	low  "255 70 50"
+}
+
+font "big"   { face "Trebuchet MS" size 44 weight 700 }
+font "small" { face "Trebuchet MS" size 20 weight 700 }
+
+// Things in a group move, hide and fade together
+group "health"
+{
+	anchor "left bottom"
+	x 40
+	y 30
+	width 200
+	height 60
+
+	text "label" { text "HEALTH" font "small" color "soft" anchor "left top" shadow 1 }
+	text "value"
+	{
+		text "%health%"
+		font "big"
+		color "main"
+		anchor "left bottom"
+		shadow 1
+		flash_color "255 255 120"       // when it changes
+		state "health<=25" { color "low" pulse 0.8 }
+	}
+}
+
+group "armor"
+{
+	anchor "left bottom"
+	x 190
+	y 30
+	width 200
+	height 60
+	when "armor"                            // only with some armor
+
+	text "label" { text "ARMOR" font "small" color "soft" anchor "left top" shadow 1 }
+	text "value" { text "%armor%" font "big" color "main" anchor "left bottom" shadow 1 }
+}
+
+group "ammo"
+{
+	anchor "right bottom"
+	x 40
+	y 30
+	width 300
+	height 60
+	when "uses_ammo"                        // not for a crowbar
+
+	text "name"  { text "%weapon%" font "small" color "soft" anchor "right top" case upper shadow 1 }
+	text "clip"  { text "%clip% / %ammo%" font "big" color "main" anchor "right bottom" when "uses_clip" shadow 1 state "clip=0" { color "low" } }
+	text "ammo"  { text "%ammo%" font "big" color "main" anchor "right bottom" when "!uses_clip" shadow 1 state "ammo=0" { color "low" } }
+}
+
+bar "flashlight"
+{
+	value flashlight
+	when "flashlight<100"
+	anchor "right top"
+	x 40
+	y 30
+	width 120
+	height 5
+	color "main"
+	back_color "255 255 255 50"
+}
+
+// The weapon list, pickups, crosshair and damage signs stay as in the original game.
+// Write weapons { }, pickups { }, crosshair { }, damage { } or pain { } to make your own.
+// This gives the original ones another color:
+classic { color "255 255 255" low_color "255 70 50" }

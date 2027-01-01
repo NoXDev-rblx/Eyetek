@@ -1,0 +1,66 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D display_color;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_display_smooth;
+
+// Eyetek: anti-aliasing.
+
+ivec2 res;
+
+vec3 loadDisplay(ivec2 p) { return imageLoad(display_color, clamp(p, ivec2(0), res - 1)).rgb; }
+
+vec3 loadDisplayBilinear(vec2 pos) {
+	pos -= .5;
+	const ivec2 i = ivec2(floor(pos));
+	const vec2 f = fract(pos);
+	return mix(
+		mix(loadDisplay(i), loadDisplay(i + ivec2(1, 0)), f.x),
+		mix(loadDisplay(i + ivec2(0, 1)), loadDisplay(i + ivec2(1, 1)), f.x), f.y);
+}
+
+float luma(vec3 c) { return dot(c, vec3(.299, .587, .114)); }
+
+vec3 fxaa(ivec2 pix) {
+	const vec3 m = loadDisplay(pix);
+	const float lm = luma(m);
+	const float nw = luma(loadDisplay(pix + ivec2(-1, -1)));
+	const float ne = luma(loadDisplay(pix + ivec2( 1, -1)));
+	const float sw = luma(loadDisplay(pix + ivec2(-1,  1)));
+	const float se = luma(loadDisplay(pix + ivec2( 1,  1)));
+
+	const float lmin = min(lm, min(min(nw, ne), min(sw, se)));
+	const float lmax = max(lm, max(max(nw, ne), max(sw, se)));
+	if (lmax - lmin < max(.04, lmax * .125))
+		return m;
+
+	vec2 dir = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+	const float reduce = max((nw + ne + sw + se) * .25 * .125, 1. / 128.);
+	dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -6., 6.);
+
+	const vec2 center = vec2(pix) + .5;
+	const vec3 a = .5 * (loadDisplayBilinear(center + dir * (1. / 3. - .5)) + loadDisplayBilinear(center + dir * (2. / 3. - .5)));
+	const vec3 b = a * .5 + .25 * (loadDisplayBilinear(center - dir * .5) + loadDisplayBilinear(center + dir * .5));
+	const float lb = luma(b);
+	return (lb < lmin || lb > lmax) ? a : b;
+}
+
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	res = ubo.ubo.res;
+	if ((ubo.ubo.post_flags & POST_FLAG_FSR) != 0 // Has already smoothed the edges, post_final.comp skips this
+		|| any(greaterThanEqual(pix, res)))
+		return;
+
+	const bool enabled = (ubo.ubo.post_flags & (POST_FLAG_ENABLE | POST_FLAG_FXAA)) == (POST_FLAG_ENABLE | POST_FLAG_FXAA)
+		&& ubo.ubo.debug_display_only == DEBUG_DISPLAY_DISABLED;
+	imageStore(out_display_smooth, pix, vec4(enabled ? fxaa(pix) : loadDisplay(pix), 0.));
+}

@@ -1,0 +1,108 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D hdr_color;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 4, rgba32f) uniform readonly image2D glass_position;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D glass_normal;
+layout(set = 0, binding = 6, rgba16f) uniform readonly image2D legacy_blend;
+
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D out_fsr_color;
+layout(set = 0, binding = 11, r32f) uniform writeonly image2D out_fsr_depth;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D out_fsr_motion; // to the previous frame, in pixels
+layout(set = 0, binding = 13, rgba8) uniform writeonly image2D out_fsr_reactive;
+layout(set = 0, binding = 14, rgba8) uniform writeonly image2D out_fsr_composition;
+layout(set = 0, binding = 15, rgba16f) uniform writeonly image2D out_upscaled; // Filled by vk_fsr.c
+
+// Eyetek: inputs for the FSR upscaler.
+
+ivec2 res;
+
+vec3 loadColor(ivec2 p) {
+	const vec3 c = imageLoad(hdr_color, clamp(p, ivec2(0), res - 1)).rgb;
+	return any(isnan(c)) || any(isinf(c)) ? vec3(0.) : c;
+}
+
+float luma(vec3 c) { return dot(c, vec3(.2126, .7152, .0722)); }
+
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	res = ubo.ubo.res;
+	if (any(greaterThanEqual(pix, ubo.ubo.out_res)))
+		return;
+
+	if ((ubo.ubo.post_flags & POST_FLAG_FSR) == 0) {
+		// Makes sure there's always something defined in there
+		imageStore(out_upscaled, pix, vec4(0.));
+		return;
+	}
+
+	if (any(greaterThanEqual(pix, res)))
+		return;
+
+	vec3 color = loadColor(pix);
+	{
+		// Lonely sparks of noise would be remembered for many frames. Thin details are only a few times brighter
+		float hi = 0.;
+		for (int y = -1; y <= 1; ++y)
+			for (int x = -1; x <= 1; ++x)
+				if (x != 0 || y != 0)
+					hi = max(hi, luma(loadColor(pix + ivec2(x, y))));
+		const float l = luma(color);
+		const float limit = hi * 3. + .02;
+		if (l > limit)
+			color *= limit / l;
+	}
+
+	const vec3 camera = ubo.ubo.inv_view[3].xyz;
+	const vec4 pos_t = imageLoad(position_t, pix);
+	const vec4 glass = imageLoad(glass_position, pix);
+
+	// w = 0 for things that are infinitely far
+	vec4 surface = vec4(pos_t.xyz, 1.), prev_surface = vec4(imageLoad(geometry_prev_position, pix).xyz, 1.);
+	if (pos_t.w <= 0.) {
+		// Sky only moves when the camera turns
+		const vec2 uv = (vec2(pix) + .5 - ubo.ubo.jitter) / vec2(res) * 2. - 1.;
+		const vec4 target = ubo.ubo.inv_proj * vec4(uv, 1., 1.);
+		surface = prev_surface = vec4((ubo.ubo.inv_view * vec4(normalize(target.xyz / target.w), 0.)).xyz, 0.);
+	} else if (glass.w > 0.) {
+		const vec3 direction = normalize(glass.xyz - camera);
+		// Seen bent through water, see dn_temporal.comp
+		if (distance(camera + direction * pos_t.w, pos_t.xyz) > pos_t.w * .02)
+			surface = prev_surface = vec4(camera + direction * (glass.w + (pos_t.w - glass.w) * .75), 1.);
+	}
+
+	const vec4 clip = ubo.ubo.view_proj * surface;
+	const vec4 prev_clip = ubo.ubo.prev_view_proj * prev_surface;
+	vec2 motion = vec2(0.);
+	if (clip.w > 0. && prev_clip.w > 0.)
+		motion = (prev_clip.xy / prev_clip.w - clip.xy / clip.w) * .5 * vec2(res);
+
+	// Inverted, infinite: near plane / distance along the view direction
+	const float view_z = surface.w > 0. ? clip.w : 0.;
+	const float depth = view_z > 0. ? min(1., 1. / view_z) : 0.;
+
+	// Sprites, beams and particles have neither depth nor motion, the history behind them is wrong
+	const vec4 legacy = imageLoad(legacy_blend, pix);
+	const float effects = max(1. - legacy.a, max(legacy.r, max(legacy.g, legacy.b)));
+	const float reactive = min(.9, effects);
+
+	// Reflections and ripples move differently than the surface they're on
+	const float composition = glass.w > 0. ? clamp(.25 + imageLoad(glass_normal, pix).w, 0., .8) : 0.;
+
+	imageStore(out_fsr_color, pix, vec4(color, 1.));
+	imageStore(out_fsr_depth, pix, vec4(depth));
+	imageStore(out_fsr_motion, pix, vec4(motion, 0., 0.));
+	imageStore(out_fsr_reactive, pix, vec4(reactive));
+	imageStore(out_fsr_composition, pix, vec4(composition));
+}

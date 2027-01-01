@@ -1,0 +1,7 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define IN_COLOR volumetric_h
+#define OUT_COLOR out_volumetric_v
+#define DIRECTION ivec2(0,1)
+#define RADIUS 4
+#include "volumetric_blur.glsl"

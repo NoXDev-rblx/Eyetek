@@ -1,0 +1,112 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D hdr_color;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D bloom;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D exposure;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D upscaled;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D out_display_color;
+
+// Eyetek: removes lonely specks, applies bloom, exposure and tone mapping.
+
+ivec2 res;
+
+// ACES fit by Stephen Hill
+vec3 tonemap(vec3 color) {
+	const mat3 m1 = mat3(
+		.59719, .07600, .02840,
+		.35458, .90834, .13383,
+		.04823, .01566, .83777
+	);
+	const mat3 m2 = mat3(
+		1.60475, -.10208, -.00327,
+		-.53108, 1.10813, -.07276,
+		-.07367, -.00605, 1.07602
+	);
+	const vec3 v = m1 * color;
+	const vec3 a = v * (v + .0245786) - .000090537;
+	const vec3 b = v * (.983729 * v + .4329510) + .238081;
+	return clamp(m2 * (a / b), 0., 1.);
+}
+
+vec3 loadBloom(vec2 pos) {
+	const ivec2 bres = (res + 3) / 4;
+	const vec2 p = pos / 4. - .5;
+	const ivec2 i = ivec2(floor(p));
+	const vec2 f = fract(p);
+#define B(x, y) imageLoad(bloom, clamp(i + ivec2(x, y), ivec2(0), bres - 1)).rgb
+	return mix(mix(B(0, 0), B(1, 0), f.x), mix(B(0, 1), B(1, 1), f.x), f.y);
+#undef B
+}
+
+vec3 loadColor(ivec2 p) {
+	const vec3 c = imageLoad(hdr_color, clamp(p, ivec2(0), res - 1)).rgb;
+	return any(isnan(c)) || any(isinf(c)) ? vec3(0.) : c;
+}
+
+float luma(vec3 c) { return dot(c, vec3(.2126, .7152, .0722)); }
+
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	res = ubo.ubo.res;
+	const bool fsr = (ubo.ubo.post_flags & POST_FLAG_FSR) != 0;
+	const ivec2 target_res = fsr ? ubo.ubo.out_res : res;
+	if (any(greaterThanEqual(pix, target_res)))
+		return;
+
+	vec3 color = fsr ? max(imageLoad(upscaled, pix).rgb, vec3(0.)) : loadColor(pix);
+	if (any(isnan(color)) || any(isinf(color)))
+		color = vec3(0.);
+
+	const uint display = ubo.ubo.debug_display_only;
+	const bool raw = display != DEBUG_DISPLAY_DISABLED && display != DEBUG_DISPLAY_LIGHTING
+		&& display != DEBUG_DISPLAY_SURFHASH && display != DEBUG_DISPLAY_TRIHASH;
+	if (raw) {
+		imageStore(out_display_color, pix, vec4(color, 0.));
+		return;
+	}
+
+	// A pixel that's far brighter or darker than every one of its neighbors is an artifact, not a detail
+	// With FSR it's done before upscaling
+	if (!fsr) {
+		vec3 lo = vec3(0.), hi = vec3(0.);
+		float llo = 1e9, lhi = -1.;
+		for (int y = -1; y <= 1; ++y)
+			for (int x = -1; x <= 1; ++x) {
+				if (x == 0 && y == 0)
+					continue;
+				const vec3 c = loadColor(pix + ivec2(x, y));
+				const float l = luma(c);
+				if (l < llo) { llo = l; lo = c; }
+				if (l > lhi) { lhi = l; hi = c; }
+			}
+		const float l = luma(color);
+		if (l > lhi * 1.15)
+			color = hi;
+		else if (l < llo * .85)
+			color = lo;
+	}
+
+	if ((ubo.ubo.post_flags & POST_FLAG_ENABLE) != 0) {
+		float exposure_value = ubo.ubo.exposure;
+		if ((ubo.ubo.post_flags & POST_FLAG_AUTO_EXPOSURE) != 0)
+			exposure_value *= imageLoad(exposure, ivec2(0)).r;
+		color = mix(color, loadBloom((vec2(pix) + .5) * vec2(res) / vec2(target_res)), ubo.ubo.bloom) * exposure_value;
+
+		// Brighten what's darker than middle gray, bright areas stay the same
+		const float l = luma(color);
+		if (l > 1e-6 && l < .18)
+			color *= pow(l / .18, ubo.ubo.shadows - 1.);
+		color = tonemap(color);
+	}
+
+	imageStore(out_display_color, pix, vec4(LINEARtoSRGB(color), 0.));
+}

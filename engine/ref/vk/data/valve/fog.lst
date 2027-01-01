@@ -1,0 +1,19 @@
+// Dust and fog of maps, only for the Vulkan renderer. Read when a map loads.
+//
+// Every line is one of these:
+//   map dust
+//   map dust red green blue density
+//
+// map      name of the map without .bsp, or "default" for all maps without their own line
+// dust     visibility of light beams: 1 is normal, 0 is clean air, 3 is a very dusty place
+// color    color of the fog, 0 to 255
+// density  1 is a light haze in large open areas, 10 is thick fog, 40 hides the other side of a room
+//
+// Fog that the game itself turns on, and the fog under water, are used instead of the fog from here.
+//
+// Examples:
+//   default 1
+//   c1a0 2
+//   crossfire 1 150 140 120 5
+
+default 1

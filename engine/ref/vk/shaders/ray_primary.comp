@@ -1,0 +1,332 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_ray_query: require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+#define RAY_QUERY
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
+
+layout(set = 0, binding = 2) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 6) uniform sampler2D textures[MAX_TEXTURES];
+layout(set = 0, binding = 7) uniform samplerCube skybox;
+
+layout(set = 0, binding = 10, rgba8) uniform writeonly image2D out_base_color_a;
+layout(set = 0, binding = 11, rgba32f) uniform writeonly image2D out_position_t;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D out_normals_gs;
+layout(set = 0, binding = 13, rgba8) uniform writeonly image2D out_material_rmxx;
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D out_emissive;
+layout(set = 0, binding = 15, rgba32f) uniform writeonly image2D out_geometry_prev_position;
+layout(set = 0, binding = 16, rgba16f) uniform writeonly image2D out_legacy_blend;
+
+// First translucent surface (glass or water) seen by this pixel
+layout(set = 0, binding = 17, rgba32f) uniform writeonly image2D out_glass_position; // w = distance, 0 if there's none
+layout(set = 0, binding = 18, rgba16f) uniform writeonly image2D out_glass_normal; // w = fresnel reflectance
+layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D out_glass_transmittance;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_glass_scatter; // color of the surface itself, to be lit
+
+layout(set = 0, binding = 30, std430) readonly buffer ModelHeaders { ModelHeader a[]; } model_headers;
+layout(set = 0, binding = 31, std430) readonly buffer Kusochki { Kusok a[]; } kusochki;
+layout(set = 0, binding = 32, std430) readonly buffer Indices { uint16_t a[]; } indices;
+layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } vertices;
+
+#include "ray_primary_common.glsl"
+#include "ray_primary_hit.glsl"
+
+#include "trace_simple_blending.glsl"
+#include "trace_decals.glsl"
+#include "skybox.glsl"
+#include "noise.glsl"
+#include "translucent.glsl"
+
+struct Ray {
+	vec3 origin, direction;
+	float dist;
+};
+
+vec3 clipToWorldSpace(vec3 clip) {
+	const vec4 eye_space = ubo.ubo.inv_proj * vec4(clip, 1.);
+	return (ubo.ubo.inv_view * vec4(eye_space.xyz / eye_space.w, 1.)).xyz;
+}
+
+Ray getPrimaryRay(in vec2 uv) {
+	uv = uv * 2. - 1.;
+	const vec3 world_near = clipToWorldSpace(vec3(uv, 0.));
+	const vec3 world_far = clipToWorldSpace(vec3(uv, 1.));
+
+	Ray ret;
+	ret.origin = world_near;
+	ret.direction = world_far - world_near;
+	ret.dist = length(ret.direction);
+	ret.direction /= ret.dist;
+	return ret;
+}
+
+rayQueryEXT rq;
+
+const uint kMaskSolid = GEOMETRY_BIT_OPAQUE | GEOMETRY_BIT_ALPHA_TEST;
+
+bool traceNearest(vec3 origin, vec3 direction, float dist, uint mask) {
+	const uint flags = 0
+		| gl_RayFlagsCullFrontFacingTrianglesEXT
+		//| gl_RayFlagsOpaqueEXT
+		//| gl_RayFlagsTerminateOnFirstHitEXT
+		//| gl_RayFlagsSkipClosestHitShaderEXT
+		;
+	rayQueryInitializeEXT(rq, tlas, flags, mask, origin, 0., direction, dist);
+	while (rayQueryProceedEXT(rq)) {
+		// FIXME this is a no-op. It doesn't do what I though it did. Should check for SBT index for alpha-test material instead.
+		if (0 != (rayQueryGetRayFlagsEXT(rq) & gl_RayFlagsOpaqueEXT))
+			continue;
+
+		// alpha test
+		// TODO check other possible ways of doing alpha test. They might be more efficient
+		// (although in this particular primary ray case it's not taht important):
+		// 1. Do a separate ray query for alpha masked geometry. Reason: here we might accidentally do the expensive
+		//    texture sampling for geometry that's ultimately invisible (i.e. behind walls). Also, shader threads congruence.
+		//    Separate pass could be more efficient as it'd be doing the same thing for every invocation.
+		// 2. Same as the above, but also with a completely independent TLAS. Why: no need to mask-check geometry for opaque-vs-alpha
+		const MiniGeometry geom = readCandidateMiniGeometry(rq);
+		const uint tex_base_color = getKusok(geom.kusok_index).material.tex_base_color;
+		// Should never happen: skybox is opaque if (tex_base_color == TEX_BASE_SKYBOX)
+		const vec4 texture_color = texture(textures[nonuniformEXT(tex_base_color)], geom.uv);
+
+		const float alpha_mask_threshold = .1f;
+		if (texture_color.a >= alpha_mask_threshold) {
+			rayQueryConfirmIntersectionEXT(rq);
+		}
+	}
+
+	return rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+}
+
+// Something solid is touching the far side of a pane
+bool isBackedBySolid(vec3 origin, vec3 direction, float dist) {
+	rayQueryEXT solid_rq;
+	rayQueryInitializeEXT(solid_rq, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, GEOMETRY_BIT_OPAQUE, origin, .01, direction, dist);
+	while (rayQueryProceedEXT(solid_rq)) {}
+	return rayQueryGetIntersectionTypeEXT(solid_rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+}
+
+// Finds the far side of a glass pane
+bool traceGlassExit(vec3 origin, vec3 direction, out float exit_t) {
+	rayQueryEXT exit_rq;
+	rayQueryInitializeEXT(exit_rq, tlas, gl_RayFlagsOpaqueEXT, GEOMETRY_BIT_REFRACTIVE, origin, .01, direction, kMaxGlassThickness);
+	while (rayQueryProceedEXT(exit_rq)) {}
+	if (rayQueryGetIntersectionTypeEXT(exit_rq, true) != gl_RayQueryCommittedIntersectionTriangleEXT)
+		return false;
+	exit_t = rayQueryGetIntersectionTEXT(exit_rq, true);
+	return true;
+}
+
+// How much of the surface a pixel covers
+float waterFootprint(float dist, vec3 normal, vec3 direction) {
+	return 1.5 * dist * ubo.ubo.ray_cone_width / max(.02, abs(dot(normal, direction)));
+}
+
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	const ivec2 res = ubo.ubo.res;
+	if (any(greaterThanEqual(pix, res))) {
+		return;
+	}
+
+	const vec2 uv = (gl_GlobalInvocationID.xy + .5 - ubo.ubo.jitter) / res;
+	const Ray ray = getPrimaryRay(uv);
+
+	RayPayloadPrimary payload;
+	payload.hit_t = vec4(0.);
+	payload.prev_pos_t = vec4(0.);
+	payload.base_color_a = vec4(0.);
+	payload.normals_gs = vec4(0.);
+	payload.material_rmxx = vec4(0.);
+	payload.emissive = vec4(0.);
+
+	rand01_state = ubo.ubo.random_seed + pix.x * 1833 + pix.y * 31337 + 7;
+
+	vec3 origin = ray.origin;
+	vec3 direction = ray.direction;
+	float travelled = 0.;
+
+	vec4 legacy = vec4(0., 0., 0., 1.);
+	vec3 transmittance = vec3(1.);
+	vec3 surface_emissive = vec3(0.); // Light emitted by translucent surfaces themselves
+	vec3 absorption = vec3(0.); // Of the water we're currently in, per unit
+
+	bool in_water = false;
+
+	vec4 glass_position = vec4(0.);
+	vec4 glass_normal = vec4(0.);
+	vec3 glass_scatter = vec3(0.);
+	uint mask = kMaskSolid | GEOMETRY_BIT_REFRACTIVE;
+
+	const int kMaxTranslucentSurfaces = 6;
+	for (int i = 0; ; ++i) {
+		const bool did_hit = traceNearest(origin, direction, ray.dist, mask);
+		mask = kMaskSolid | GEOMETRY_BIT_REFRACTIVE;
+		const float L = did_hit ? rayQueryGetIntersectionTEXT(rq, true) : ray.dist;
+
+		// Sprites, beams, etc between previous and this surface
+		const vec4 blend = traceLegacyBlending(origin, direction, L);
+		legacy.rgb += legacy.a * linearAttenuationToSrgb(transmittance) * blend.rgb;
+		legacy.a *= blend.a;
+
+		transmittance *= exp(-absorption * L);
+
+		if (!did_hit) {
+			// Draw skybox when nothing is hit
+			payload.hit_t = vec4(0.);
+			payload.base_color_a = vec4(0.);
+			payload.emissive.rgb = sampleSkybox(direction);
+			break;
+		}
+
+		payload.emissive = vec4(0.);
+		primaryRayHit(rq, payload);
+
+		const ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(rq, true));
+		if (model.mode != MATERIAL_MODE_TRANSLUCENT || payload.hit_t.w < 0. || i == kMaxTranslucentSurfaces) {
+			// Regular opaque surface or sky
+			payload.hit_t.w += payload.hit_t.w < 0. ? -travelled : travelled;
+
+			// Water that mappers made opaque still gets ripples, they're visible in its reflections
+			const uint opaque_kusok = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) + rayQueryGetIntersectionGeometryIndexEXT(rq, true);
+			if (payload.hit_t.w > 0. && (getKusok(opaque_kusok).material.flags & MATERIAL_FLAG_WATER) != 0)
+				payload.normals_gs.zw = normalEncode(waterNormal(payload.hit_t.xyz, normalDecode(payload.normals_gs.xy), ubo.ubo.time, waterFootprint(payload.hit_t.w, normalDecode(payload.normals_gs.xy), direction)));
+
+			if (payload.hit_t.w > 0.)
+				traceDecals(payload);
+			break;
+		}
+
+		const uint kusok_index = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) + rayQueryGetIntersectionGeometryIndexEXT(rq, true);
+		const uint material_flags = getKusok(kusok_index).material.flags;
+		const bool is_brush = (material_flags & MATERIAL_FLAG_BRUSH) != 0;
+		const bool is_water = (material_flags & MATERIAL_FLAG_WATER) != 0;
+		const float alpha = clamp(payload.base_color_a.a, 0., 1.);
+		const vec3 pos = payload.hit_t.xyz;
+
+		// Fading models are dithered, and temporal accumulation smooths that out.
+		// Mappers also use the "texture" render mode with full opacity for regular solid things.
+		if (is_brush ? (alpha > .95) : (rand01() < alpha)) {
+			payload.hit_t.w += travelled;
+			payload.base_color_a.a = 1.;
+			traceDecals(payload);
+			break;
+		}
+
+		if (!is_brush) {
+			origin = pos + direction * .05;
+			travelled += L;
+			continue;
+		}
+
+		const vec3 geometry_normal = normalDecode(payload.normals_gs.xy);
+
+		if (is_water) {
+			// Water volumes often touch the floor and walls around them. Don't step over the solid surface that's right there
+			const float kStepBack = .3;
+			const bool touches_solid = isBackedBySolid(pos - direction * kStepBack, direction, kStepBack * 2.);
+
+			// Leaving through the bottom or a side of the volume while going down, it's not a visible surface
+			// The viewer could also be in the water from the start, then the floor is the only thing that tells
+			if ((in_water || touches_solid) && direction.z < 0.) {
+				if (touches_solid) {
+					mask = kMaskSolid;
+					origin = pos - direction * kStepBack;
+					travelled += L - kStepBack;
+				} else {
+					in_water = false;
+					absorption = vec3(0.);
+					origin = pos + direction * .05;
+					travelled += L;
+				}
+				continue;
+			}
+		}
+
+		const vec3 tint = clamp(payload.base_color_a.rgb / max(.001, max(payload.base_color_a.r, max(payload.base_color_a.g, payload.base_color_a.b))), 0., 1.);
+
+		// Normal looking towards the viewer
+		vec3 N = is_water ? waterNormal(pos, geometry_normal, ubo.ubo.time, waterFootprint(travelled + L, geometry_normal, direction)) : geometry_normal;
+		N = dot(geometry_normal, direction) > 0. ? -N : N;
+		if (dot(N, direction) > 0.) // Ripples can tilt the normal away at grazing angles
+			N = dot(geometry_normal, direction) > 0. ? -geometry_normal : geometry_normal;
+
+		const float fresnel = fresnelDielectric(dot(N, -direction), is_water ? kF0Water : kF0Glass);
+
+		surface_emissive += transmittance * payload.emissive.rgb;
+
+		vec3 new_direction = direction;
+		vec3 new_origin = pos;
+		float extra_distance = 0.;
+		bool internal_reflection = false;
+		if (is_water) {
+			// Water surfaces are only drawn from the air side, thus only their up direction is reliable
+			const bool entering = abs(geometry_normal.z) < .7 || direction.z < 0.;
+			new_direction = refract(direction, N, entering ? 1. / kIorWater : kIorWater);
+			if (dot(new_direction, new_direction) < .5) {
+				// Looking from underwater at a grazing angle
+				new_direction = reflect(direction, N);
+				internal_reflection = true;
+			} else if (entering) {
+				in_water = true;
+				absorption = (vec3(1.05) - tint) * mix(.001, .008, alpha);
+			} else {
+				in_water = false;
+				absorption = vec3(0.);
+			}
+		} else {
+			// Flat pane: the ray leaves parallel to how it has entered, but gets shifted
+			const vec3 inside = refract(direction, N, 1. / kIorGlass);
+			float exit_t = 0.;
+			if (traceGlassExit(pos, inside, exit_t)) {
+				if (isBackedBySolid(pos, inside, exit_t + .3)) {
+					// Pane lies on a surface, skipping to its far side could end up behind that surface
+					mask = kMaskSolid;
+				} else {
+					new_origin = pos + inside * exit_t;
+					extra_distance = exit_t;
+				}
+			}
+			// Renderamt controls how much of the pane texture is seen, keep dirt and patterns on it
+			transmittance *= mix(vec3(1.), clamp(payload.base_color_a.rgb * 2., 0., 1.), alpha * .7);
+		}
+
+		// Surface texture is still partially visible, the same way it's been authored
+		const float cover = alpha * (is_water ? .55 : .3);
+
+		if (!internal_reflection) {
+			if (glass_position.w == 0. && travelled == 0.) {
+				glass_position = vec4(pos, L);
+				glass_normal = vec4(N, fresnel);
+				glass_scatter = payload.base_color_a.rgb * cover * (1. - fresnel);
+			}
+			transmittance *= (1. - fresnel) * (1. - cover);
+		}
+
+		direction = normalize(new_direction);
+		origin = new_origin + direction * .05;
+		travelled += L + extra_distance;
+	}
+
+	imageStore(out_legacy_blend, pix, legacy);
+	imageStore(out_glass_position, pix, glass_position);
+	imageStore(out_glass_normal, pix, glass_normal);
+	imageStore(out_glass_scatter, pix, vec4(glass_scatter, 0.));
+	imageStore(out_glass_transmittance, pix, vec4(transmittance, 0.));
+
+	imageStore(out_position_t, pix, payload.hit_t);
+	imageStore(out_base_color_a, pix, LINEARtoSRGB(payload.base_color_a));
+	imageStore(out_normals_gs, pix, payload.normals_gs);
+	imageStore(out_material_rmxx, pix, payload.material_rmxx);
+	// Emissive is attenuated by transmittance during compositing
+	imageStore(out_emissive, pix, vec4(payload.emissive.rgb + surface_emissive / max(transmittance, vec3(.01)), 0.));
+	imageStore(out_geometry_prev_position, pix, payload.prev_pos_t);
+}

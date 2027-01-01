@@ -1,0 +1,35 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D hdr_color;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_bloom_source;
+
+// Eyetek: quarter resolution source for bloom.
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	const ivec2 res = ubo.ubo.res;
+	if (any(greaterThanEqual(pix, (res + 3) / 4)))
+		return;
+
+	vec3 sum = vec3(0.);
+	float weights = 0.;
+	for (int y = 0; y < 4; ++y)
+	for (int x = 0; x < 4; ++x) {
+		vec3 c = imageLoad(hdr_color, min(pix * 4 + ivec2(x, y), res - 1)).rgb;
+		if (any(isnan(c)) || any(isinf(c)))
+			c = vec3(0.);
+		// Karis average, prevents single bright pixels from flickering
+		const float weight = 1. / (1. + max(c.r, max(c.g, c.b)));
+		sum += c * weight;
+		weights += weight;
+	}
+	imageStore(out_bloom_source, pix, vec4(sum / weights, 0.));
+}

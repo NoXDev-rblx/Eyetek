@@ -1,0 +1,160 @@
+// In the style of Half-Life 2. Only fonts from Windows and the pictures of Half-Life are used.
+title "Half-Life 2 style"
+description "Dark rounded boxes with yellow numbers"
+
+palette
+{
+	yellow "255 220 0 235"
+	label  "255 220 0 210"
+	red    "255 40 20 255"
+	box    "0 0 0 95"
+	boxlow "110 0 0 130"
+}
+
+font "number" { face "Verdana" size 50 weight 500 glow 5 }
+font "second" { face "Verdana" size 28 weight 500 glow 3 }
+font "label"  { face "Verdana" size 18 weight 700 }
+font "tiny"   { face "Verdana" size 16 weight 700 }
+
+group "health"
+{
+	anchor "left bottom"
+	x 26
+	y 20
+	width 176
+	height 60
+	sway 0
+
+	box    { round 9 color "box" state "health<=25" { color "boxlow" pulse 1 } }
+	text   { text "HEALTH" font "label" color "label" anchor "left bottom" x 13 y 8 state "health<=25" { color "red" } }
+	text   { text "%health%" font "number" color "yellow" anchor "right center" x 13 flash_color "255 255 210" flash_time 1 state "health<=25" { color "red" } }
+}
+
+group "suit"
+{
+	anchor "left bottom"
+	x 216
+	y 20
+	width 176
+	height 60
+	when "armor"
+
+	box    { round 9 color "box" }
+	text   { text "SUIT" font "label" color "label" anchor "left bottom" x 13 y 8 }
+	text   { text "%armor%" font "number" color "yellow" anchor "right center" x 13 flash_color "255 255 210" flash_time 1 }
+}
+
+group "ammo"
+{
+	anchor "right bottom"
+	x 26
+	y 20
+	width 218
+	height 60
+	when "uses_clip !uses_ammo2"
+
+	box    { round 9 color "box" state "clip=0" { color "boxlow" } }
+	text   { text "AMMO" font "label" color "label" anchor "left bottom" x 13 y 8 state "clip=0" { color "red" } }
+	text   { text "%clip%" font "number" color "yellow" anchor "right center" x 68 flash_color "255 255 210" state "clip=0" { color "red" } }
+	text   { text "%ammo%" font "second" color "yellow" anchor "right bottom" x 13 y 10 }
+}
+
+// moves to the left when there is a second kind of ammo
+group "ammo with alt"
+{
+	anchor "right bottom"
+	x 146
+	y 20
+	width 218
+	height 60
+	when "uses_clip uses_ammo2"
+
+	box    { round 9 color "box" state "clip=0" { color "boxlow" } }
+	text   { text "AMMO" font "label" color "label" anchor "left bottom" x 13 y 8 state "clip=0" { color "red" } }
+	text   { text "%clip%" font "number" color "yellow" anchor "right center" x 68 flash_color "255 255 210" state "clip=0" { color "red" } }
+	text   { text "%ammo%" font "second" color "yellow" anchor "right bottom" x 13 y 10 }
+}
+
+group "alt"
+{
+	anchor "right bottom"
+	x 26
+	y 20
+	width 108
+	height 60
+	when "uses_ammo2"
+
+	box    { round 9 color "box" state "ammo2=0" { color "boxlow" } }
+	text   { text "ALT" font "label" color "label" anchor "left bottom" x 13 y 8 }
+	text   { text "%ammo2%" font "number" color "yellow" anchor "right center" x 13 flash_color "255 255 210" }
+}
+
+group "single ammo"
+{
+	anchor "right bottom"
+	x 26
+	y 20
+	width 176
+	height 60
+	when "uses_ammo !uses_clip"
+
+	box    { round 9 color "box" state "ammo=0" { color "boxlow" } }
+	text   { text "AMMO" font "label" color "label" anchor "left bottom" x 13 y 8 }
+	text   { text "%ammo%" font "number" color "yellow" anchor "right center" x 13 flash_color "255 255 210" }
+}
+
+group "flashlight"
+{
+	anchor "left bottom"
+	x 26
+	y 92
+	width 176
+	height 42
+	when "flashlight<100"
+
+	box    { round 9 color "box" }
+	text   { text "FLASHLIGHT" font "tiny" color "label" anchor "left top" x 13 y 4 }
+	bar    { value flashlight anchor "left bottom" x 13 y 9 width 150 height 7 segments 10 gap 4 color "yellow" back_color "255 220 0 50" state "flashlight<=20" { color "red" } }
+}
+
+weapons
+{
+	anchor "top"
+	y 26
+	slot_width 52
+	slot_height 52
+	weapon_width 180
+	weapon_height 82
+	spacing 8
+	round 9
+	names 1
+	case upper
+	number_font "label"
+	name_font "tiny"
+	number_color "yellow"
+	color "255 220 0 130"
+	active_color "yellow"
+	empty_color "red"
+	box_color "box"
+	active_box_color "0 0 0 150"
+}
+
+pickups
+{
+	anchor "right"
+	x 26
+	y 90
+	height 34
+	padding 6
+	round 9
+	font "second"
+	color "yellow"
+	empty_color "red"
+	box_color "box"
+}
+
+pain      { color "255 40 0 255" size 90 distance 150 edge_color "200 0 0 90" edge_size 14% }
+damage    { anchor "left bottom" x 26 y 150 direction across size 50 color "yellow" }
+crosshair { style cross size 3 gap 11 thickness 2.5 dot 1 color "255 220 0 220" target_color "255 40 20" }
+
+classic { color "255 220 0" low_color "255 40 20" }

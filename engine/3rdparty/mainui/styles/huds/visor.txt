@@ -1,0 +1,97 @@
+// A custom example: a helmet display with bars that moves a little when you turn
+title "Visor"
+description "A custom example with bars, icons and movement"
+
+palette
+{
+	ice   "150 230 255 235"
+	soft  "150 230 255 120"
+	faint "150 230 255 38"
+	glass "8 24 34 110"
+	hot   "255 96 40 255"
+}
+
+font "big"   { face "Bahnschrift" size 46 weight 600 glow 6 }
+font "mid"   { face "Bahnschrift" size 26 weight 500 }
+font "small" { face "Bahnschrift" size 18 weight 500 spacing 2 }
+
+sway 16
+sway_speed 9
+
+group "vitals"
+{
+	anchor "left bottom"
+	x 46
+	y 38
+	width 330
+	height 84
+
+	box   { color "glass" round 6 }
+	box   { width 4 color "ice" state "health<=25" { color "hot" pulse 0.7 } }
+	image { sprite "cross" anchor "left top" x 18 y 12 height 30 color "ice" state "health<=25" { color "hot" pulse 0.7 } }
+	text  { text "%health%" font "big" color "ice" anchor "left top" x 56 y 2 flash_color "hot" state "health<=25" { color "hot" } }
+	text  { text "SUIT %armor:3%" font "small" color "soft" anchor "right top" x 16 y 18 }
+	bar   { value health anchor "left bottom" x 18 y 20 width 296 height 9 segments 20 gap 3 color "ice" back_color "faint" trail_color "hot" state "health<=25" { color "hot" } }
+	bar   { value armor anchor "left bottom" x 18 y 11 width 296 height 4 color "soft" back_color "faint" }
+}
+
+group "weapon"
+{
+	anchor "right bottom"
+	x 46
+	y 38
+	width 330
+	height 84
+	when "weapon"
+
+	box   { color "glass" round 6 }
+	box   { anchor "right top" width 4 color "ice" state "uses_clip clip=0" { color "hot" pulse 0.5 } }
+	image { sprite "weapon" anchor "left top" x 12 y 10 width 130 height 42 color "soft" }
+	text  { text "%clip%" font "big" color "ice" anchor "right top" x 76 y 2 state "clip=0" { color "hot" } }
+	text  { text "%ammo%" font "mid" color "soft" anchor "right top" x 18 y 14 when "uses_clip" }
+	text  { text "%ammo%" font "big" color "ice" anchor "right top" x 18 y 2 when "uses_ammo !uses_clip" }
+	bar   { value clip anchor "right bottom" x 18 y 11 width 170 height 9 direction left color "ice" back_color "faint" }
+	text  { text "%weapon%" font "small" color "soft" anchor "left bottom" x 14 y 6 case upper }
+	text  { text "ALT %ammo2%" font "small" color "ice" anchor "right bottom" x 18 y 22 when "uses_ammo2" }
+}
+
+group "light"
+{
+	anchor "bottom"
+	y 38
+	width 180
+	height 24
+	when "flashlight<100"
+
+	text { text "LIGHT" font "small" color "soft" anchor "left center" }
+	bar  { value flashlight anchor "right center" width 110 height 6 segments 10 gap 3 color "ice" back_color "faint" state "flashlight<=20" { color "hot" pulse 0.5 } }
+}
+
+weapons
+{
+	layout slots
+	direction down
+	anchor "right center"
+	x 46
+	slot_width 40
+	slot_height 40
+	weapon_width 170
+	weapon_height 58
+	spacing 5
+	round 6
+	ammo_bars 1
+	bar_color "ice"
+	number_font "small"
+	number_color "ice"
+	color "soft"
+	active_color "ice"
+	empty_color "255 96 40 200"
+	box_color "glass"
+	active_box_color "20 70 96 170"
+}
+
+pickups   { anchor "left" x 46 direction up names 1 height 28 padding 7 round 6 font "small" case upper color "ice" empty_color "hot" box_color "glass" }
+pain      { color "hot" size 70 distance 120 edge_color "255 70 20 110" edge_size 16% }
+damage    { anchor "top" y 40 direction across size 44 color "hot" }
+crosshair { style cross size 7 gap 5 spread 8 thickness 2 dot 1 color "ice" target_color "hot" outline_color "0 0 0 120" }
+classic   { color "150 230 255" low_color "255 96 40" }

@@ -1,0 +1,82 @@
+title "Xen"
+description "Example of an own design: a flight over Xen with a bar of buttons at the bottom"
+
+palette
+{
+	xen   "126 255 176"
+	night "4 14 12"
+}
+
+background
+{
+	map "c4a1"
+	{
+		// four points, the camera flies around them without stopping
+		point { pos "60 1900 1760"   angles "4 -8 0"    fov 85 time 16 }
+		point { pos "160 1880 1800"  angles "8 14 0"    fov 80 time 16 }
+		point { pos "170 1990 1830"  angles "10 6 0"    fov 80 time 16 }
+		point { pos "50 1980 1790"   angles "5 -14 0"   fov 85 time 16 }
+		path around
+		parallax 3
+		sway 0.4
+	}
+	fade 3
+	vignette "2 10 8 220"
+	gradient bottom { color "night 235" size 30% }
+	ingame_tint "night 150"
+}
+
+font "title" { file "gfx/fonts/FiraSans-Regular.ttf" size 96 weight 400 spacing 26 glow 10 }
+font "item"  { file "gfx/fonts/FiraSans-Regular.ttf" size 24 weight 400 spacing 2 glow 5 }
+font "small" { file "gfx/fonts/FiraSans-Regular.ttf" size 18 weight 400 }
+
+buttons
+{
+	font "item"
+	case upper
+	align center
+	color "210 240 225 200"
+	focus_color "xen"
+	glow_color "xen 150"
+	box_focus_color "xen 26"
+	bar_side top
+	bar_size 3
+	height 58
+	padding 22
+}
+
+text "title"  { text "%game%" font "title" anchor "center top" y 120 case upper color "xen 225" fade 3 parallax 8 }
+box "line"    { anchor "left bottom" y 118 width 100% height 1 color "xen 70" }
+status "hint" { font "small" anchor "center bottom" y 30 color "210 240 225 150" }
+
+list "main"
+{
+	direction across
+	anchor "center bottom"
+	y 60
+	spacing 8
+
+	button "Resume"      { action resume      status "Back to the game" }
+	button "New game"    { action newgame     status "Start from the beginning" }
+	button "Load"        { action load        status "Load a saved game" }
+	button "Save"        { action save        status "Save this moment" }
+	button "Multiplayer" { action multiplayer status "Play with others" }
+	button "Options"     { action options     status "Controls, sound and picture" }
+	button "Quit"        { action quit        status "Leave the game" }
+}
+
+submenus
+{
+	font "item"
+	text_buttons 1
+	banners 0
+	dim "night 170"
+	color "190 235 210"
+	focus_color "xen"
+	help_color "140 180 160"
+	window_color "14 34 28"
+	field_text_color "210 240 225"
+	field_color "0 0 0 140"
+	field_border_color "50 110 84"
+	table_color "0 0 0 140"
+}

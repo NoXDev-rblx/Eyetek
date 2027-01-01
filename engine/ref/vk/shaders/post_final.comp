@@ -1,0 +1,97 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D display_smooth;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_dest;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D display_color;
+
+#include "noise.glsl"
+
+// Eyetek: upscaling to the window resolution, sharpening, vignette and film grain.
+
+ivec2 res;
+
+vec3 loadDisplay(ivec2 p) { return imageLoad(display_smooth, clamp(p, ivec2(0), res - 1)).rgb; }
+
+float luma(vec3 c) { return dot(c, vec3(.299, .587, .114)); }
+
+// Catmull-Rom, limited by the nearest pixels so that edges don't get halos
+vec3 upscale(vec2 pos) {
+	pos -= .5;
+	const ivec2 base = ivec2(floor(pos));
+	const vec2 f = pos - vec2(base);
+	const vec2 w[4] = vec2[4](
+		f * (-.5 + f * (1. - .5 * f)),
+		1. + f * f * (-2.5 + 1.5 * f),
+		f * (.5 + f * (2. - 1.5 * f)),
+		f * f * (-.5 + .5 * f));
+
+	vec3 sum = vec3(0.), lo = vec3(1e9), hi = vec3(-1e9);
+	vec3 blurred = vec3(0.);
+	for (int y = 0; y < 4; ++y)
+		for (int x = 0; x < 4; ++x) {
+			const vec3 c = loadDisplay(base + ivec2(x - 1, y - 1));
+			sum += c * w[x].x * w[y].y;
+			blurred += c;
+			if (x > 0 && x < 3 && y > 0 && y < 3) {
+				lo = min(lo, c);
+				hi = max(hi, c);
+			}
+		}
+	sum += (sum - blurred / 16.) * ubo.ubo.sharpness * .5;
+	return clamp(sum, lo, hi);
+}
+
+vec3 loadOutput(vec2 uv, bool fsr) {
+	const ivec2 size = fsr ? ubo.ubo.out_res : res;
+	const vec2 pos = uv * vec2(size) - .5;
+	const ivec2 i = ivec2(floor(pos));
+	const vec2 f = pos - vec2(i);
+#define L(x, y) (fsr ? imageLoad(display_color, clamp(i + ivec2(x, y), ivec2(0), size - 1)).rgb : loadDisplay(i + ivec2(x, y)))
+	return mix(mix(L(0, 0), L(1, 0), f.x), mix(L(0, 1), L(1, 1), f.x), f.y);
+#undef L
+}
+
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	const ivec2 out_res = ubo.ubo.out_res;
+	const bool fsr = (ubo.ubo.post_flags & POST_FLAG_FSR) != 0;
+	res = ubo.ubo.res;
+	if (any(greaterThanEqual(pix, out_res)))
+		return;
+
+	vec3 color = fsr ? imageLoad(display_color, pix).rgb : res == out_res ? loadDisplay(pix) : upscale((vec2(pix) + .5) * vec2(res) / vec2(out_res));
+
+	if ((ubo.ubo.post_flags & POST_FLAG_ENABLE) != 0 && ubo.ubo.debug_display_only == DEBUG_DISPLAY_DISABLED) {
+		const vec2 uv = (vec2(pix) + .5) / vec2(out_res) - .5;
+		if (ubo.ubo.lens > 0.) {
+			const vec2 shift = uv * dot(uv, uv) * ubo.ubo.lens * .04;
+			color.r = loadOutput(uv + .5 + shift, fsr).r;
+			color.b = loadOutput(uv + .5 - shift, fsr).b;
+		}
+
+		color *= ubo.ubo.tint.rgb;
+		const float l = luma(color);
+		color = mix(vec3(l), color, ubo.ubo.saturation);
+		// Around the middle of what is seen
+		color = (color - .5) * ubo.ubo.contrast + .5;
+		const float dark = 1. - smoothstep(0., .5, l);
+		color = max(color, vec3(0.)) + ubo.ubo.shadow_tint.rgb * dark * dark * .35;
+
+		color *= 1. - ubo.ubo.vignette * smoothstep(.1, .55, dot(uv, uv));
+
+		rand01_state = ubo.ubo.random_seed + pix.x * 1833 + pix.y * 31337;
+		// Half of 8-bit step is always there to hide banding
+		color += (rand01() - .5) * (ubo.ubo.grain * (1. - .5 * luma(color)) + 1. / 255.);
+	}
+
+	imageStore(out_dest, pix, vec4(clamp(color, 0., 1.), 0.));
+}

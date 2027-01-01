@@ -1,0 +1,275 @@
+#version 460
+#include "debug.glsl"
+#include "dn_common.glsl"
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D light_poly_diffuse;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D light_poly_specular;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D light_point_diffuse;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D light_point_specular;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D indirect_diffuse_atrous1;
+layout(set = 0, binding = 6, rgba16f) uniform readonly image2D indirect_diffuse_denoised_by_sh;
+layout(set = 0, binding = 7, rgba16f) uniform readonly image2D indirect_specular_reconstructed;
+layout(set = 0, binding = 8, rgba32f) uniform readonly image2D reflection_direction_pdf;
+
+layout(set = 0, binding = 9, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 10, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 11, rgba8) uniform readonly image2D material_rmxx;
+layout(set = 0, binding = 12, rgba8) uniform readonly image2D base_color_a;
+layout(set = 0, binding = 13, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 14, rgba32f) uniform readonly image2D glass_position;
+
+// History: rgb = lighting, w = accumulated frames
+layout(set = 0, binding = 15, rgba16f) uniform image2D out_dn_history_diffuse;
+layout(set = 0, binding = 16, rgba16f) uniform image2D prev_dn_history_diffuse;
+layout(set = 0, binding = 17, rgba16f) uniform image2D out_dn_history_specular;
+layout(set = 0, binding = 18, rgba16f) uniform image2D prev_dn_history_specular;
+layout(set = 0, binding = 19, rgba16f) uniform image2D out_dn_moments; // diffuse mean, mean of squares, same for specular
+layout(set = 0, binding = 20, rgba16f) uniform image2D prev_dn_moments;
+layout(set = 0, binding = 21, rgba16f) uniform image2D out_dn_geometry; // geometry normal, distance, roughness
+layout(set = 0, binding = 22, rgba16f) uniform image2D prev_dn_geometry;
+
+// For spatial passes: rgb = lighting, w = variance
+layout(set = 0, binding = 23, rgba16f) uniform writeonly image2D out_dn_diffuse0;
+layout(set = 0, binding = 24, rgba16f) uniform writeonly image2D out_dn_specular0;
+
+const int INDIRECT_SCALE = 2;
+const float kMaxHistoryDiffuse = 48.;
+const float kMaxHistorySpecular = 32.;
+
+ivec2 res;
+
+vec3 loadDiffuse(ivec2 p) {
+	vec3 c = imageLoad(light_poly_diffuse, p).rgb + imageLoad(light_point_diffuse, p).rgb;
+	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DENOISE_GI_BY_SH) != 0)
+		c += imageLoad(indirect_diffuse_denoised_by_sh, p).rgb;
+	else
+		c += imageLoad(indirect_diffuse_atrous1, min(p / INDIRECT_SCALE, res / INDIRECT_SCALE - 1)).rgb;
+	return dnSanitize(c);
+}
+
+vec3 loadSpecular(ivec2 p, vec3 specular_color) {
+	const vec3 direct = imageLoad(light_poly_specular, p).rgb + imageLoad(light_point_specular, p).rgb;
+	return dnSanitize(direct / specular_color + imageLoad(indirect_specular_reconstructed, min(p / INDIRECT_SCALE, res / INDIRECT_SCALE - 1)).rgb);
+}
+
+struct History {
+	vec4 diffuse, specular, moments;
+	float weight;
+};
+
+// Bilinear, using only the texels that belong to the same surface
+History loadHistory(vec3 view_prev, vec3 N, float expected_t, float tolerance) {
+	History h;
+	h.diffuse = h.specular = h.moments = vec4(0.);
+	h.weight = 0.;
+
+	const vec4 clip = inverse(ubo.ubo.prev_inv_proj) * vec4(view_prev, 1.);
+	if (clip.w <= 0.)
+		return h;
+
+	const vec2 pos = (clip.xy / clip.w * .5 + .5) * vec2(res) - .5
+		+ ubo.ubo.jitter; // Keeps still pictures in the same pixels, instead of blurring them every frame
+	const ivec2 base = ivec2(floor(pos));
+	const vec2 f = pos - vec2(base);
+	for (int i = 0; i < 4; ++i) {
+		const ivec2 o = ivec2(i & 1, i >> 1);
+		const ivec2 p = base + o;
+		if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, res)))
+			continue;
+
+		const vec4 geometry = imageLoad(prev_dn_geometry, p);
+		if (geometry.z <= 0. || abs(geometry.z - expected_t) > tolerance || dot(normalDecode(geometry.xy), N) < .85)
+			continue;
+
+		const vec4 diffuse = imageLoad(prev_dn_history_diffuse, p);
+		const vec4 specular = imageLoad(prev_dn_history_specular, p);
+		if (any(isnan(diffuse)) || any(isnan(specular)))
+			continue;
+
+		const vec2 w2 = mix(1. - f, f, vec2(o));
+		const float w = w2.x * w2.y + 1e-4;
+		h.diffuse += diffuse * w;
+		h.specular += specular * w;
+		h.moments += imageLoad(prev_dn_moments, p) * w;
+		h.weight += w;
+	}
+
+	// Edges move between pixels when samples are jittered, look for the same surface next to it
+	if (h.weight <= .01 && any(notEqual(ubo.ubo.jitter, vec2(0.)))) {
+		const ivec2 center = ivec2(floor(pos + .5));
+		for (int y = -1; y <= 1; ++y)
+		for (int x = -1; x <= 1; ++x) {
+			const ivec2 p = center + ivec2(x, y);
+			if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, res)))
+				continue;
+			const vec4 geometry = imageLoad(prev_dn_geometry, p);
+			if (geometry.z <= 0. || abs(geometry.z - expected_t) > tolerance || dot(normalDecode(geometry.xy), N) < .85)
+				continue;
+			const vec4 diffuse = imageLoad(prev_dn_history_diffuse, p);
+			const vec4 specular = imageLoad(prev_dn_history_specular, p);
+			if (any(isnan(diffuse)) || any(isnan(specular)))
+				continue;
+			h.diffuse += diffuse;
+			h.specular += specular;
+			h.moments += imageLoad(prev_dn_moments, p);
+			h.weight += 1.;
+		}
+	}
+
+	if (h.weight > .01) {
+		const float s = 1. / h.weight;
+		h.diffuse *= s;
+		h.specular *= s;
+		h.moments *= s;
+	} else {
+		h.weight = 0.;
+	}
+	return h;
+}
+
+// Pulls lum into the range, keeps hue
+vec3 clampLuma(vec3 c, float lo, float hi) {
+	const float l = dnLuma(c);
+	return l > 1e-6 ? c * (clamp(l, lo, hi) / l) : c;
+}
+
+void main() {
+	res = ubo.ubo.res;
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	if (any(greaterThanEqual(pix, res)))
+		return;
+
+	const vec4 pos_t = imageLoad(position_t, pix);
+	if (pos_t.w <= 0.) {
+		imageStore(out_dn_history_diffuse, pix, vec4(0.));
+		imageStore(out_dn_history_specular, pix, vec4(0.));
+		imageStore(out_dn_moments, pix, vec4(0.));
+		imageStore(out_dn_geometry, pix, vec4(0.));
+		imageStore(out_dn_diffuse0, pix, vec4(0.));
+		imageStore(out_dn_specular0, pix, vec4(0.));
+		return;
+	}
+
+	const vec3 position = pos_t.xyz;
+	const vec4 packed_normals = imageLoad(normals_gs, pix);
+	const vec3 N = normalDecode(packed_normals.xy);
+	const vec2 rm = imageLoad(material_rmxx, pix).rg;
+	const vec3 base_color = SRGBtoLINEAR(imageLoad(base_color_a, pix).rgb);
+
+	const vec3 camera = ubo.ubo.inv_view[3].xyz;
+	const vec3 prev_camera = ubo.ubo.prev_inv_view[3].xyz;
+	const mat4 prev_view = inverse(ubo.ubo.prev_inv_view);
+
+	const vec3 to_surface = normalize(position - camera);
+	const float ndotv = clamp(abs(dot(normalDecode(packed_normals.zw), -to_surface)), 0., 1.);
+	const vec3 specular_color = dnSpecularColor(base_color, rm.g, rm.r, ndotv);
+
+	vec3 diffuse = loadDiffuse(pix);
+	vec3 specular = loadSpecular(pix, specular_color);
+
+	// What is around, to know how much of a difference is just noise
+	vec4 m = vec4(0.); // same layout as dn_moments
+	float n = 0.;
+	for (int y = -1; y <= 1; ++y)
+		for (int x = -1; x <= 1; ++x) {
+			if (x == 0 && y == 0)
+				continue;
+			const ivec2 p = pix + ivec2(x, y) * 2;
+			if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, res)))
+				continue;
+			const vec4 sample_pos = imageLoad(position_t, p);
+			if (sample_pos.w <= 0. || abs(dot(sample_pos.xyz - position, N)) > pos_t.w * .01 + .5)
+				continue;
+			const float ld = dnLuma(loadDiffuse(p));
+			const float ls = dnLuma(loadSpecular(p, specular_color));
+			m += vec4(ld, ld * ld, ls, ls * ls);
+			n += 1.;
+		}
+
+	float diffuse_sigma = 0., specular_sigma = 0.;
+	if (n >= 3.) {
+		m /= n;
+		diffuse_sigma = sqrt(max(0., m.y - m.x * m.x));
+		specular_sigma = sqrt(max(0., m.w - m.z * m.z));
+		// Lonely bright pixels
+		diffuse = clampLuma(diffuse, 0., m.x + 3. * diffuse_sigma + .02);
+		specular = clampLuma(specular, 0., m.z + 3. * specular_sigma + .02);
+	} else {
+		const float ld = dnLuma(diffuse), ls = dnLuma(specular);
+		m = vec4(ld, ld * ld, ls, ls * ls);
+		diffuse_sigma = ld;
+		specular_sigma = ls;
+	}
+
+	// Where was this surface in the previous frame
+	vec3 surface = position, prev_surface = imageLoad(geometry_prev_position, pix).xyz;
+	const vec4 glass = imageLoad(glass_position, pix);
+	if (glass.w > 0.) {
+		const vec3 direction = normalize(glass.xyz - camera);
+		if (distance(camera + direction * pos_t.w, position) > pos_t.w * .02) {
+			// Seen bent through water, this is where it appears to be
+			surface = prev_surface = camera + direction * (glass.w + (pos_t.w - glass.w) * .75);
+		}
+	}
+	const float expected_t = pos_t.w + distance(prev_surface, prev_camera) - distance(surface, camera);
+	const float facing = max(.05, abs(dot(N, to_surface)));
+	const float tolerance = pos_t.w * (.01 + .003 / facing) + .25;
+
+	const vec3 prev_view_surface = (prev_view * vec4(prev_surface, 1.)).xyz;
+	History h = loadHistory(prev_view_surface, N, expected_t, tolerance);
+
+	// Reflections move as if they were behind the surface
+	if (rm.r < .6) {
+		const float ray_length = length(imageLoad(reflection_direction_pdf, min(pix / INDIRECT_SCALE, res / INDIRECT_SCALE - 1)).xyz);
+		const vec3 reflected = prev_surface + to_surface * ray_length * (1. - rm.r / .6);
+		const History r = loadHistory((prev_view * vec4(reflected, 1.)).xyz, N, expected_t, tolerance * 4.);
+		if (r.weight > 0.) {
+			h.specular = r.specular;
+			h.moments.zw = r.moments.zw;
+		} else {
+			h.specular.w = min(h.specular.w, 4.);
+		}
+	}
+
+	float diffuse_frames = 1., specular_frames = 1.;
+	vec4 moments = vec4(dnLuma(diffuse), 0., dnLuma(specular), 0.);
+	moments.y = moments.x * moments.x;
+	moments.w = moments.z * moments.z;
+	if (h.weight > 0.) {
+		// Lighting has changed if history is far outside of what neighbors have now
+		const float hd = dnLuma(h.diffuse.rgb), hs = dnLuma(h.specular.rgb);
+		const float dr = 2. * diffuse_sigma + .05 * m.x + .002, sr = 2. * specular_sigma + .1 * m.z + .002;
+		h.diffuse.rgb = clampLuma(h.diffuse.rgb, m.x - dr, m.x + dr);
+		h.specular.rgb = clampLuma(h.specular.rgb, m.z - sr, m.z + sr);
+		const float changed_d = clamp((abs(hd - m.x) - dr) / dr, 0., 1.);
+		const float changed_s = clamp((abs(hs - m.z) - sr) / sr, 0., 1.);
+
+		diffuse_frames = mix(min(h.diffuse.w + 1., kMaxHistoryDiffuse), 4., changed_d * step(4., h.diffuse.w));
+		specular_frames = mix(min(h.specular.w + 1., kMaxHistorySpecular), 4., changed_s * step(4., h.specular.w));
+		diffuse = mix(h.diffuse.rgb, diffuse, 1. / diffuse_frames);
+		specular = mix(h.specular.rgb, specular, 1. / specular_frames);
+		moments.xy = mix(h.moments.xy, moments.xy, 1. / min(diffuse_frames, 16.));
+		moments.zw = mix(h.moments.zw, moments.zw, 1. / min(specular_frames, 16.));
+	}
+
+	// Noise that's still left after averaging
+	vec2 variance = max(vec2(0.), vec2(moments.y - moments.x * moments.x, moments.w - moments.z * moments.z));
+	const vec2 spatial = vec2(diffuse_sigma * diffuse_sigma, specular_sigma * specular_sigma);
+	variance = mix(max(variance, spatial), variance, clamp((vec2(diffuse_frames, specular_frames) - 4.) / 8., 0., 1.));
+	variance /= vec2(diffuse_frames, specular_frames);
+
+	imageStore(out_dn_history_diffuse, pix, vec4(diffuse, diffuse_frames));
+	imageStore(out_dn_history_specular, pix, vec4(specular, specular_frames));
+	imageStore(out_dn_moments, pix, moments);
+	imageStore(out_dn_geometry, pix, vec4(packed_normals.xy, pos_t.w, rm.r));
+	imageStore(out_dn_diffuse0, pix, vec4(diffuse, variance.x));
+	imageStore(out_dn_specular0, pix, vec4(specular, variance.y));
+}

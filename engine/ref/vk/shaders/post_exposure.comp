@@ -1,0 +1,44 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D hdr_color;
+layout(set = 0, binding = 2, rgba16f) uniform image2D out_exposure; // only pixel (0, 0) is used
+layout(set = 0, binding = 3, rgba16f) uniform image2D prev_exposure;
+
+// Eyetek: eye adaptation. Measures average log-luminance on a sparse grid.
+void main() {
+	if (gl_GlobalInvocationID.xy != uvec2(0))
+		return;
+
+	const ivec2 kGrid = ivec2(40, 24);
+	float sum = 0., weights = 0.;
+	for (int y = 0; y < kGrid.y; ++y)
+	for (int x = 0; x < kGrid.x; ++x) {
+		const vec2 uv = (vec2(x, y) + .5) / vec2(kGrid);
+		const vec4 c = imageLoad(hdr_color, ivec2(uv * vec2(ubo.ubo.res)));
+		// Light beams must not make everything behind them darker
+		const float luma = max(0., dot(c.rgb, vec3(.2126, .7152, .0722)) - c.w);
+		const float weight = 1.5 - length(uv - .5); // the center matters more
+		if (!isnan(luma) && !isinf(luma)) {
+			sum += log2(clamp(luma, 1e-3, 1e2)) * weight;
+			weights += weight;
+		}
+	}
+
+	const float average = exp2(sum / max(weights, 1e-3));
+	const float target = clamp(.12 / average, ubo.ubo.exposure_min, ubo.ubo.exposure_max);
+	const float prev = imageLoad(prev_exposure, ivec2(0)).r;
+
+	// Eyes get used to bright light faster than to darkness
+	const float speed = target < prev ? 3. : 1.2;
+	const float adapted = (prev > 0. && !isnan(prev)) ? mix(prev, target, 1. - exp(-ubo.ubo.frame_time * speed)) : target;
+	imageStore(out_exposure, ivec2(0), vec4(adapted));
+}

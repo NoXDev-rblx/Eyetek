@@ -1,0 +1,58 @@
+// Copy this file, give it a new name (letters, digits, _ and -) and start changing it.
+//
+// Console:  menu_style mymenu      use menus/mymenu.txt
+//           ui_style_live 1        load the file again every time you save it
+//           menu_camera_here       print where you stand as a camera point
+//
+// To make your mod start with this menu, write its name into menus/default.lst
+//
+// The screen is always 768 units high. On a 16:9 screen it is 1365 units wide.
+// x and y are the distance from the place named by anchor. Lengths can also be percentages.
+
+title "Template"
+description "A simple menu to start your own from"
+
+background
+{
+	color "26 32 40"
+	gradient bottom { color "0 0 0 180" size 60% }
+	vignette "0 0 0 140"
+
+	// image "menus/mymenu/picture"               // png, tga, bmp or dds. Several images make a slideshow
+	// map "mymap" { point { pos "0 0 64" angles "0 90 0" fov 75 } }
+}
+
+font "title" { face "Trebuchet MS" size 64 weight 700 }
+font "item"  { face "Trebuchet MS" size 28 weight 500 }
+font "small" { face "Trebuchet MS" size 18 weight 500 }
+
+// how every button looks. A list or a single button can change any of these
+buttons
+{
+	font "item"
+	color "200 205 210"
+	focus_color "255 255 255"
+	focus_move 10
+	bar_size 4
+	bar_color "80 170 255"
+	padding 16
+	height 42
+}
+
+text "title"  { text "%game%" font "title" anchor "left top" x 80 y 90 }
+status "hint" { font "small" anchor "left bottom" x 96 y 40 color "150 155 160" }
+
+list "main"
+{
+	anchor "left center"
+	x 80
+	y 40
+
+	button "Resume"      { action resume      status "Go back to the game" }
+	button "New game"    { action newgame     status "Start a new game" }
+	button "Load"        { action load        status "Load a saved game" }
+	button "Save"        { action save        status "Save the game" }
+	button "Multiplayer" { action multiplayer status "Play with others" }
+	button "Options"     { action options     status "Change settings" }
+	button "Quit"        { action quit        status "Leave the game" }
+}

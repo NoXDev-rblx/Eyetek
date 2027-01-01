@@ -1,0 +1,8 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define STEP 1
+#define IN_COLOR glass_color0
+#define OUT_COLOR out_glass_color1
+
+#include "glass_atrous.glsl"

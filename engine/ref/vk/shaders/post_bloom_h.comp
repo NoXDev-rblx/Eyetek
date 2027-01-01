@@ -1,0 +1,32 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "color_spaces.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D bloom_source;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_bloom_h;
+
+// Eyetek: separable blur, a sum of a narrow and a wide gaussian.
+void main() {
+	const ivec2 pix = ivec2(gl_GlobalInvocationID);
+	const ivec2 res = (ubo.ubo.res + 3) / 4;
+	if (any(greaterThanEqual(pix, res)))
+		return;
+
+	const int kRadius = 28;
+	vec3 sum = vec3(0.);
+	float weights = 0.;
+	for (int i = -kRadius; i <= kRadius; ++i) {
+		const float d2 = float(i * i);
+		const float weight = .6 * exp(-d2 / 18.) + .4 * exp(-d2 / 242.);
+		sum += imageLoad(bloom_source, clamp(pix + ivec2(i, 0), ivec2(0), res - 1)).rgb * weight;
+		weights += weight;
+	}
+	imageStore(out_bloom_h, pix, vec4(sum / weights, 0.));
+}
