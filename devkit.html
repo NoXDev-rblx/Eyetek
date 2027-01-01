@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make a mod with the Eyetek Devkit - Eyetek forum</title>
+<meta name="description" content="How to make a Half-Life mod with the Eyetek Devkit.">
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="page">
+<div id="head">
+<a href="index.html"><img src="eye.png" alt="Eyetek"></a>
+<div><h1>EYETEK</h1><p>An engine for Half-Life and its mods</p></div>
+<div id="nav"><a href="https://github.com/NoXDev-rblx/Eyetek/releases/latest/download/Eyetek.zip"><b>Download</b></a><a href="download.html">News</a><a href="screenshots.html">Screenshots</a><a href="devkit.html">Devkit</a><a href="faq.html">FAQ</a></div>
+</div>
+<div class="crumb"><a href="index.html">Eyetek forum</a> &raquo; Mod makers</div>
+<table class="thread ">
+<tr><th class="author">Author</th><th class="l">Make a mod with the Eyetek Devkit</th></tr>
+<tr>
+<td class="who"><span class="name">Eyetek</span><img src="eye.png" alt=""><span class="s">Site admin<br>Joined: Jan 2027<br>Posts: 5</span></td>
+<td class="post"><div class="bar"><span>Posted: Fri Jan 01, 2027 2:55 am &nbsp; Subject: Make a mod with the Eyetek Devkit</span><span>#1</span></div>
+<div class="body"><p>The devkit is in the zip, next to the game. Start <b>Eyetek Devkit.exe</b>, type a folder name under "New mod" and press "Make it".</p><figure class=wide><a href="devkit-hud.jpg"><img src="devkit-hud.jpg" width="1440" height="880" alt="Drag parts of the HUD to where you want them" loading="lazy"></a><figcaption>Drag parts of the HUD to where you want them</figcaption></figure><ul><li><b>HUD and menu:</b> drag things around, change fonts, colors and text, or edit the file as text. Undo works everywhere.</li><li><b>Picture:</b> brightness, contrast, colors, glow, film grain, light beams and fog, for all maps or just one. This part needs the Vulkan renderer.</li><li><b>Damage and health:</b> values for easy, medium and hard.</li></ul><p>Press Play to start your mod. The game shows every HUD, menu, color and fog change as soon as it is saved.</p><figure class=wide><a href="devkit-menu.jpg"><img src="devkit-menu.jpg" width="1440" height="880" alt="A menu with a 3D map behind it" loading="lazy"></a><figcaption>A menu with a 3D map behind it</figcaption></figure><figure class=wide><a href="devkit-picture.jpg"><img src="devkit-picture.jpg" width="1440" height="880" alt="Colors and light" loading="lazy"></a><figcaption>Colors and light</figcaption></figure></div><div class="sig">Press ~ to open the console</div></td>
+</tr>
+<tr>
+<td class="who"><span class="name">Eyetek</span><img src="eye.png" alt=""><span class="s">Site admin<br>Joined: Jan 2027<br>Posts: 5</span></td>
+<td class="post"><div class="bar"><span>Posted: Fri Jan 01, 2027 3:05 am &nbsp; Subject: Re: Make a mod with the Eyetek Devkit</span><span>#2</span></div>
+<div class="body"><p>A mod is a folder next to <b>valve</b>. It only holds what it changes, everything else comes from Half-Life.</p>
+<div class="code"><b>Code:</b><pre>Eyetek.exe
+valve\            Half-Life and Eyetek
+mymod\            your mod
+   liblist.gam    its name and first map
+   maps\  models\  sound\  sprites\
+   huds\  menus\  its HUD and menu
+   picture.txt    brightness, colors, glow
+   fog.lst        fog and dust
+   skill.cfg      damage and health</pre></div>
+<p>You can also start it without the devkit:</p><div class="code"><b>Code:</b><pre>Eyetek.exe -game mymod</pre></div>
+<p>Mods with their own game code need 64-bit DLLs. When you share a mod, share only its own folder.</p></div><div class="sig">Press ~ to open the console</div></td>
+</tr>
+</table>
+<div class="crumb"><a href="index.html">&laquo; Back to the forum</a></div>
+<div id="foot">
+This isn't a real forum, it only dresses like one. You can read everything, but there is nowhere to sign up.<br>
+Eyetek is a fan project, based on Xash3D FWGS. It isn't made or endorsed by Valve. Half-Life belongs to Valve.
+</div>
+</div>
+</body>
+</html>
