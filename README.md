@@ -6,6 +6,8 @@ An engine for Half-Life and its mods, with ray tracing, real physics, and a prog
 
 ### [Download Eyetek.zip](https://github.com/NoXDev-rblx/Eyetek/releases/latest/download/Eyetek.zip)
 
+Screenshots, help and news: **[the Eyetek forum](https://noxdev-rblx.github.io/Eyetek/)**
+
 1. Unpack it into a folder of its own.
 2. Start `Eyetek.exe`. It finds Half-Life by itself if it's installed with Steam.
 3. No Steam? Copy the `valve` folder of your Half-Life into the Eyetek folder and let it merge with the one that is already there.
